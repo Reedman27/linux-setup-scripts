@@ -197,7 +197,13 @@ if [ "$SNAP_PRESENT" -eq 1 ]; then
 
     # Purge the snapd package and any related packages apt knows about
     sudo apt purge -y snapd 2>/dev/null || true
-    sudo apt purge -y $(dpkg -l | awk '/^ii.*snap/ {print $2}') 2>/dev/null || true
+    # Only snapd's own companion packages, matched by NAME. (The old pattern
+    # matched any package whose description mentioned "snap", e.g. snapshot tools.)
+    mapfile -t SNAP_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null \
+        | awk '$1 ~ /^ii/ && $2 ~ /^(snapd|snap-confine|ubuntu-core-launcher|gnome-software-plugin-snap|snapd-desktop-integration)(:|$)/ {print $2}')
+    if (( ${#SNAP_PKGS[@]} )); then
+        sudo apt purge -y "${SNAP_PKGS[@]}" 2>/dev/null || true
+    fi
 
     # Guarded autoremove: dry-run first and bail instead of purging if GNOME
     # or the desktop metapackage would be swept up as a side effect.
@@ -214,7 +220,7 @@ if [ "$SNAP_PRESENT" -eq 1 ]; then
     sudo rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /usr/lib/snapd
     sudo rm -f /var/lib/dpkg/info/snapd.* 2>/dev/null || true
     # Remove any stray Snap Store launcher entries that survive the purge
-    sudo find /usr/share/applications /var/lib/snapd 2>/dev/null -iname "*snap-store*" -delete 2>/dev/null || true
+    sudo find /usr/share/applications /var/lib/snapd -iname "*snap-store*" -delete 2>/dev/null || true
     rm -f "$HOME/.local/share/applications/"*snap-store* 2>/dev/null || true
 
     # Prevent snapd from getting reinstalled accidentally by apt updates
@@ -411,11 +417,12 @@ fi
 # Discord Installation (no apt repo; official .deb)
 # ------------------------------------------------------------------------------
 log_info "Installing Discord..."
-DISCORD_DEB="/tmp/discord.deb"
+DISCORD_DEB="$(mktemp --suffix=.deb)"
 if curl -fsSL -o "${DISCORD_DEB}" "https://discord.com/api/download?platform=linux&format=deb"; then
     sudo apt install -y "${DISCORD_DEB}" || log_warn "Downloaded Discord's .deb but the install failed — check ${DISCORD_DEB} manually."
     rm -f "${DISCORD_DEB}"
 else
+    rm -f "${DISCORD_DEB}"
     log_warn "Could not download Discord .deb; skipping."
 fi
 
@@ -488,9 +495,14 @@ if [[ -n "${LIBREPODS_RELEASES_JSON}" ]]; then
 fi
 
 if [[ -n "${LIBREPODS_URL}" && "${LIBREPODS_URL}" != "null" ]]; then
-    curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage" "${LIBREPODS_URL}"
-    chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
-    log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
+    if curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_URL}"; then
+        mv -f "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_DIR}/librepods.AppImage"
+        chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
+        log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
+    else
+        rm -f "${LIBREPODS_DIR}/librepods.AppImage.part"
+        log_warn "LibrePods download failed; skipping. Grab it from https://github.com/kavishdevar/librepods/releases."
+    fi
 else
     log_warn "Could not find a LibrePods AppImage release (it may only be under GitHub Actions artifacts, which require a logged-in browser to download). Check https://github.com/kavishdevar/librepods/releases manually."
 fi
@@ -560,9 +572,11 @@ if [[ -f "${HOME}/.zshrc" ]]; then
     cp "${HOME}/.zshrc" "${HOME}/.zshrc.bak.$(date +%s)"
     log_info "Backed up existing ~/.zshrc before overwriting."
 fi
-if curl -fsSL -o "${HOME}/.zshrc" "${ZSHRC_URL}"; then
+ZSHRC_TMP="$(mktemp)"
+if curl -fsSL -o "${ZSHRC_TMP}" "${ZSHRC_URL}" && [[ -s "${ZSHRC_TMP}" ]] && mv -f "${ZSHRC_TMP}" "${HOME}/.zshrc"; then
     log_success "Downloaded .zshrc to ${HOME}/.zshrc."
 else
+    rm -f "${ZSHRC_TMP}"
     log_warn "Could not download .zshrc from ${ZSHRC_URL} — leaving your existing config as-is."
 fi
 log_info "Restart your shell (or 'source ~/.zshrc') to pick up the new config."
@@ -633,8 +647,8 @@ echo "========================================================"
 # purge, apt itself), and it's easy for something under $HOME to accidentally
 # end up root-owned along the way. Hand everything in $HOME back to you
 # before finishing up.
-log_info "Fixing ownership of ${HOME} back to ${USER}..."
-sudo chown -R "${USER}:${USER}" "${HOME}"
+log_info "Handing any root-owned files in ${HOME} back to ${USER}..."
+sudo find "${HOME}" -xdev -user root -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 # ------------------------------------------------------------------------------
 # Reboot Prompt

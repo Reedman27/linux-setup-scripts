@@ -9,7 +9,7 @@ plugins=(
   zsh-completions
 )
 
-source $ZSH/oh-my-zsh.sh
+source "$ZSH/oh-my-zsh.sh"
 
 # Lines configured by zsh-newuser-install
 HISTFILE=~/.histfile
@@ -18,13 +18,13 @@ SAVEHIST=1000
 # End of lines configured by zsh-newuser-install
 
 # The following lines were added by compinstall
-zstyle :compinstall filename '/home/alex/.zshrc'
+zstyle :compinstall filename "$HOME/.zshrc"
 
 autoload -Uz compinit
 compinit
 # End of lines added by compinstall
 
-export XDG_DATA_DIRS="$XDG_DATA_DIRS:/var/lib/flatpak/exports/share:/home/alex/.local/share/flatpak/exports/share"
+export XDG_DATA_DIRS="$XDG_DATA_DIRS:/var/lib/flatpak/exports/share:$HOME/.local/share/flatpak/exports/share"
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
@@ -44,7 +44,8 @@ alias update-grub='sudo grub-mkconfig -o /boot/grub/grub.cfg'
 alias update-grub2='sudo grub2-mkconfig -o /boot/grub2/grub.cfg'
 
 unset GPG_AGENT_INFO
-export GPG_TTY=$(tty)
+GPG_TTY=$(tty)
+export GPG_TTY
 
 # >>> flatpak scope picker >>>
 # Wraps `flatpak install` so it asks whether to install for just you
@@ -61,7 +62,7 @@ flatpak() {
         read -r scope_choice
         case "${scope_choice}" in
             2)
-                sudo command flatpak install --system "$@"
+                sudo flatpak install --system "$@"
                 ;;
             *)
                 command flatpak install --user "$@"

@@ -2,7 +2,8 @@
 # ==============================================================================
 # endeavouros_setup_system.sh
 # Made by reedman27
-# Supports: EndeavourOS (rolling release, any current ISO/point release).
+# Supports: EndeavourOS (rolling release, any current ISO/point release),
+#           plain Arch Linux, and other Arch-based installs that use pacman.
 # ==============================================================================
 # This script is completely safe to rerun (idempotent) and logs actions to a
 # file, same as the other scripts in this repo. EndeavourOS is vanilla Arch
@@ -60,15 +61,16 @@ log_info "Log file: ${LOG_FILE}"
 if [ -f /etc/os-release ]; then
     OS_ID=$(grep -oP '(?<=^ID=).*' /etc/os-release 2>/dev/null | tr -d '"' || true)
 else
-    log_error "Could not read /etc/os-release. Is this an EndeavourOS system?"
+    log_error "Could not read /etc/os-release. Is this an EndeavourOS/Arch system?"
     exit 1
 fi
 
-if [[ "${OS_ID}" != "endeavouros" ]]; then
-    log_error "This script requires EndeavourOS (detected ID='${OS_ID}'). Refusing to run — it assumes pacman + an AUR helper are the package managers, and installs an EndeavourOS-specific package set."
+OS_ID_LIKE=$(grep -oP '(?<=^ID_LIKE=).*' /etc/os-release 2>/dev/null | tr -d '"' || true)
+if [[ "${OS_ID}" != "endeavouros" && "${OS_ID}" != "arch" && " ${OS_ID_LIKE} " != *" arch "* ]]; then
+    log_error "This script requires EndeavourOS, Arch Linux or an Arch-based distro (detected ID='${OS_ID}'). Refusing to run — it assumes pacman + an AUR helper are the package managers."
     exit 1
 fi
-log_info "Detected EndeavourOS."
+log_info "Detected ${OS_ID} (Arch-based)."
 
 if ! command -v pacman >/dev/null 2>&1; then
     log_error "pacman isn't available — this doesn't look like a working Arch/EndeavourOS install."
@@ -152,6 +154,10 @@ else
     # Uncomment both lines of that specific pair rather than every commented
     # line in the file.
     sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
+    if ! grep -qE '^\[multilib\]' /etc/pacman.conf && ! grep -qE '^#\[multilib\]' /etc/pacman.conf; then
+        # Some minimal images strip the block entirely instead of commenting it.
+        printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' | sudo tee -a /etc/pacman.conf >/dev/null
+    fi
     if grep -qE '^\[multilib\]' /etc/pacman.conf; then
         log_success "multilib enabled."
     else
@@ -291,9 +297,14 @@ if [[ -n "${LIBREPODS_RELEASES_JSON}" ]]; then
 fi
 
 if [[ -n "${LIBREPODS_URL}" && "${LIBREPODS_URL}" != "null" ]]; then
-    curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage" "${LIBREPODS_URL}"
-    chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
-    log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
+    if curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_URL}"; then
+        mv -f "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_DIR}/librepods.AppImage"
+        chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
+        log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
+    else
+        rm -f "${LIBREPODS_DIR}/librepods.AppImage.part"
+        log_warn "LibrePods download failed; skipping. Grab it from https://github.com/kavishdevar/librepods/releases."
+    fi
 else
     log_warn "Could not find a LibrePods AppImage release (it may only be under GitHub Actions artifacts, which require a logged-in browser to download). Check https://github.com/kavishdevar/librepods/releases manually."
 fi
@@ -402,9 +413,11 @@ if [[ -f "${HOME}/.zshrc" ]]; then
     cp "${HOME}/.zshrc" "${HOME}/.zshrc.bak.$(date +%s)"
     log_info "Backed up existing ~/.zshrc before overwriting."
 fi
-if curl -fsSL -o "${HOME}/.zshrc" "${ZSHRC_URL}"; then
+ZSHRC_TMP="$(mktemp)"
+if curl -fsSL -o "${ZSHRC_TMP}" "${ZSHRC_URL}" && [[ -s "${ZSHRC_TMP}" ]] && mv -f "${ZSHRC_TMP}" "${HOME}/.zshrc"; then
     log_success "Downloaded .zshrc to ${HOME}/.zshrc."
 else
+    rm -f "${ZSHRC_TMP}"
     log_warn "Could not download .zshrc from ${ZSHRC_URL} — leaving your existing config as-is."
 fi
 log_info "Restart your shell (or 'source ~/.zshrc') to pick up the new config."
@@ -489,8 +502,8 @@ echo "========================================================"
 # ------------------------------------------------------------------------------
 # Ownership Fix
 # ------------------------------------------------------------------------------
-log_info "Fixing ownership of ${HOME} back to ${USER}..."
-sudo chown -R "${USER}:${USER}" "${HOME}"
+log_info "Handing any root-owned files in ${HOME} back to ${USER}..."
+sudo find "${HOME}" -xdev -user root -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 # ------------------------------------------------------------------------------
 # Reboot Prompt

@@ -1,0 +1,1 @@
+endeavouros_setup_system.sh

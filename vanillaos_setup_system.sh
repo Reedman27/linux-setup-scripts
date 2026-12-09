@@ -271,11 +271,12 @@ flatpak install -y --user flathub com.valvesoftware.Steam || log_warn "Failed to
 # Discord Installation (official .deb, installed inside the VSO subsystem)
 # ------------------------------------------------------------------------------
 log_info "Installing Discord..."
-DISCORD_DEB="/tmp/discord.deb"
+DISCORD_DEB="$(mktemp --suffix=.deb)"
 if curl -fsSL -o "${DISCORD_DEB}" "https://discord.com/api/download?platform=linux&format=deb"; then
     sudo apt install -y "${DISCORD_DEB}" || log_warn "Downloaded Discord's .deb but the install failed — check ${DISCORD_DEB} manually."
     rm -f "${DISCORD_DEB}"
 else
+    rm -f "${DISCORD_DEB}"
     log_warn "Could not download Discord .deb; skipping."
 fi
 
@@ -348,9 +349,14 @@ if [[ -n "${LIBREPODS_RELEASES_JSON}" ]]; then
 fi
 
 if [[ -n "${LIBREPODS_URL}" && "${LIBREPODS_URL}" != "null" ]]; then
-    curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage" "${LIBREPODS_URL}"
-    chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
-    log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage."
+    if curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_URL}"; then
+        mv -f "${LIBREPODS_DIR}/librepods.AppImage.part" "${LIBREPODS_DIR}/librepods.AppImage"
+        chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
+        log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage."
+    else
+        rm -f "${LIBREPODS_DIR}/librepods.AppImage.part"
+        log_warn "LibrePods download failed; skipping. Grab it from https://github.com/kavishdevar/librepods/releases."
+    fi
 else
     log_warn "Could not find a LibrePods AppImage release. Check https://github.com/kavishdevar/librepods/releases manually."
 fi
@@ -420,9 +426,11 @@ if [[ -f "${HOME}/.zshrc" ]]; then
     cp "${HOME}/.zshrc" "${HOME}/.zshrc.bak.$(date +%s)"
     log_info "Backed up existing ~/.zshrc before overwriting."
 fi
-if curl -fsSL -o "${HOME}/.zshrc" "${ZSHRC_URL}"; then
+ZSHRC_TMP="$(mktemp)"
+if curl -fsSL -o "${ZSHRC_TMP}" "${ZSHRC_URL}" && [[ -s "${ZSHRC_TMP}" ]] && mv -f "${ZSHRC_TMP}" "${HOME}/.zshrc"; then
     log_success "Downloaded .zshrc to ${HOME}/.zshrc."
 else
+    rm -f "${ZSHRC_TMP}"
     log_warn "Could not download .zshrc from ${ZSHRC_URL} — leaving your existing config as-is."
 fi
 log_info "Restart your shell (or 'source ~/.zshrc') to pick up the new config."
@@ -448,7 +456,7 @@ flatpak() {
         read -r scope_choice
         case "${scope_choice}" in
             2)
-                sudo command flatpak install --system "$@"
+                sudo flatpak install --system "$@"
                 ;;
             *)
                 command flatpak install --user "$@"
@@ -535,8 +543,8 @@ echo "========================================================"
 # On top of that, a bunch of the steps above ran under sudo (repo files,
 # keyrings, apt itself), so it's easy for something under $HOME to end up
 # root-owned too. Reassign everything back to you before finishing up.
-log_info "Fixing ownership of ${HOME} back to ${USER}..."
-sudo chown -R "${USER}:${USER}" "${HOME}"
+log_info "Handing any root-owned files in ${HOME} back to ${USER}..."
+sudo find "${HOME}" -xdev -user root -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 REBOOT_CHOICE=""
 printf '%s' "Reboot now to make sure the shell/session changes fully apply? [y/N]: "
