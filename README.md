@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Shell: bash](https://img.shields.io/badge/shell-bash-4EAA25?logo=gnubash&logoColor=white)
-![Distros](https://img.shields.io/badge/distros-Ubuntu%20%C2%B7%20Pop!__OS%20%C2%B7%20Vanilla%20OS-orange)
+![Distros](https://img.shields.io/badge/distros-Ubuntu%20%C2%B7%20Pop!__OS%20%C2%B7%20Vanilla%20OS%20%C2%B7%20EndeavourOS-orange)
 
 **linux-setup-scripts take a fresh install to an actually usable workstation**
 without manually clicking through installers for an hour. They're idempotent
@@ -19,23 +19,34 @@ won't double-install stuff or freak out.
 
 ## Scripts
 
-| script                      | for                                       | notes                                                                                                                                    |
-| --------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `ubuntu_setup_system.sh`    | Ubuntu 25.10+ / 26.04 LTS+                | rips out snap completely and pins it so it can't sneak back in. also guards gnome so `autoremove` can't take it out as collateral damage |
-| `popos_setup_system.sh`     | Pop!_OS 22.04+, including COSMIC releases | same general setup, tuned for Pop!_OS/COSMIC — includes fastfetch handling and a COSMIC-inspired Alacritty theme                         |
-| `vanillaos_setup_system.sh` | Vanilla OS 3.x "Reunion"+                 | built for Vanilla's VSO environment and leans more on flatpak where apt packages don't make sense                                        |
+| Script | For | Notes |
+|---|---|---|
+| `ubuntu_setup_system.sh` | Ubuntu 25.10+ / 26.04 LTS+ and Ubuntu flavours | Removes Snap completely and pins it so it can't sneak back in, while guarding GNOME so `autoremove` can't take it out as collateral damage |
+| `popos_setup_system.sh` | Pop!_OS 22.04+, including COSMIC releases | Same setup, tuned for Pop!_OS/COSMIC: handles both GRUB and systemd-boot, and adds a COSMIC-inspired Alacritty theme |
+| `vanillaos_setup_system.sh` | Vanilla OS 3.x "Reunion"+ | Built for Vanilla's immutable host: CLI tools go into the VSO subsystem, Tailscale is queued onto the host with `abroot`, and Steam comes from Flatpak |
+| `endeavouros_setup_system.sh` | EndeavourOS | pacman plus the `paru` AUR helper (installed for you), enables `multilib` for Steam, handles GRUB and systemd-boot |
 
 ## What they install
 
-* basics: `git`, `neovim`, `alacritty`, `btop`, `fastfetch`, `zip`, `unzip`, and sets zsh as your default shell
-* brave, discord, tailscale
-* steam — native on Ubuntu/Pop!_OS, flatpak on Vanilla
-* cider — tries its apt repo first if it's actually reachable so a dead repo can't nuke the whole script. otherwise it'll tell you to grab the AppImage. **not** using the flatpak build since sandboxing breaks discord rich presence
-* librepods for airpods support, pulled straight from the latest GitHub release
-* flatpaks: nheko, aonsoku, extension manager, gnome tweaks, openbubbles, proton vpn, bottles, vscodium, greenlight, lrcget, geary, localsend, thunderbird, vlc, and sober
-* shared `.zshrc` pulled from this repo (backs up your existing one first) — oh-my-zsh, autosuggestions, syntax highlighting, completions, fastfetch-on-launch, and a flatpak scope picker built right into the dotfile
+| | Ubuntu | Pop!_OS | Vanilla OS | EndeavourOS |
+|---|---|---|---|---|
+| **Shell** | zsh as default shell + Oh My Zsh + plugins | same | same | same |
+| **CLI tools** | git, neovim, alacritty, btop, fastfetch, zip, unzip | same | same (in VSO) | same |
+| **Browser** | Waterfox (Flatpak) | Waterfox (Flatpak) | Waterfox (Flatpak) | Waterfox (`waterfox-bin`, AUR) |
+| **Discord** | official `.deb` | official `.deb` | official `.deb` (in VSO) | `discord` (pacman) |
+| **Steam** | `steam-installer` (apt, i386 enabled) | same | Flatpak | `steam` (multilib) |
+| **Tailscale** | official apt repo | official apt repo | official repo on the host via `abroot` | `tailscale` (pacman) |
+| **Cider** | Cider's apt repo, if reachable | same | same | `cider-bin` (AUR) |
+| **Desktop apps** | Rhythmbox, Calculator, Disks, System Monitor, Kid3 | same | Kid3 (the rest ship with Vanilla) | same as Ubuntu |
+| **Dual-boot** | enables os-prober in GRUB | GRUB or systemd-boot check | – | GRUB or systemd-boot check |
 
----
+Every script also installs:
+
+- **Flatpaks** (user scope): Nheko, Aonsoku, Extension Manager, GNOME Tweaks, OpenBubbles, Proton VPN, Bottles, VSCodium, Greenlight, LRCGET, Geary, LibreOffice, LocalSend, Thunderbird, VLC and Sober, plus AppImageLauncher
+- **LibrePods** (AirPods support): the latest AppImage from GitHub into `~/.local/bin`, with libfuse2 so AppImages run
+- **The shared [`.zshrc`](.zshrc)** from this repo (your old one is backed up first): Oh My Zsh with autosuggestions, syntax highlighting and completions, fastfetch on launch, and a Flatpak "user or system?" install picker
+
+Cider needs a licence bought from [cider.sh](https://cider.sh) to actually run; the scripts only install the package.
 
 ## How to run
 
@@ -46,14 +57,14 @@ chmod +x popos_setup_system.sh
 ./popos_setup_system.sh
 ```
 
-replace `popos_setup_system.sh` with whichever script matches your distro.
+Replace `popos_setup_system.sh` with the script for your distro.
 
-run it as yourself, not root — the scripts handle sudo prompts themselves
-and will refuse to run if you use `sudo ./script.sh`.
+Run it as yourself, not root: the scripts handle `sudo` prompts themselves and
+refuse to run as `sudo ./script.sh`. Each script also checks `/etc/os-release`
+and refuses to run on the wrong distro.
 
-logs go to `/tmp/` with a timestamp every run, and you'll get a pass/fail
-list at the end so you can see what worked. asks if you wanna reboot when
-it's done too.
+Every run writes a timestamped log to `/tmp/`, prints a pass/fail list of what
+got installed at the end, and asks whether to reboot.
 
 ## Stuff worth knowing
 
@@ -61,7 +72,8 @@ it's done too.
 * **Pop!_OS gets a COSMIC-inspired Alacritty theme** — dark purple/indigo with transparency and a blur request. blur depends on compositor support, so worst case you just get transparency. existing configs get backed up first
 * **cider's apt repo can be flaky**, so the scripts check that it's actually reachable before touching it. if it's down, just grab the AppImage instead
 * **librepods uses a GitHub pre-release**, so the script checks the release list instead of using `/releases/latest`, since GitHub skips pre-releases there
-* **separate scripts because distro packaging is different** — Ubuntu/Pop!_OS can mostly use apt directly while Vanilla OS uses VSO and benefits from leaning harder on flatpak. one mega-script would've just been distro-specific spaghetti
+* **EndeavourOS needs an AUR helper** for Waterfox and Cider, so the script installs `paru-bin` (prebuilt, no Rust compile) if it's missing
+* **separate scripts because distro packaging is different** — Ubuntu/Pop!_OS can mostly use apt directly, Vanilla OS uses VSO and leans harder on flatpak, and EndeavourOS is pacman + AUR. one mega-script would've just been distro-specific spaghetti
 
 ---
 
