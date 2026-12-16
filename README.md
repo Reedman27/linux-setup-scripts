@@ -1,5 +1,7 @@
 # linux-setup-scripts
 
+> **If you are reading this on Forgejo, you cannot commit or do anything here, as these repositories are mirrors. Go to [https://github.com/Reedman27/linux-setup-scripts](https://github.com/Reedman27/linux-setup-scripts) instead.**
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Shell: bash](https://img.shields.io/badge/shell-bash-4EAA25?logo=gnubash&logoColor=white)
 ![Distros](https://img.shields.io/badge/distros-Ubuntu%20%C2%B7%20Pop!__OS%20%C2%B7%20Vanilla%20OS%20%C2%B7%20EndeavourOS-orange)
