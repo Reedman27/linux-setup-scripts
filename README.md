@@ -46,7 +46,7 @@ Every script also installs:
 
 - **zsh** as the default shell, Oh My Zsh with autosuggestions, syntax highlighting and completions, and **the shared [`.zshrc`](.zshrc)** from this repo (your old one is backed up first). It runs fastfetch on launch and asks "user or system?" whenever you `flatpak install`
 - **CLI tools**: git, neovim, alacritty, btop, fastfetch, zip, unzip
-- **Flatpaks** (user scope): OpenBubbles, Bottles, VSCodium, LRCGET, LibreOffice, LocalSend, VLC and Sober, plus Extension Manager and GNOME Tweaks everywhere except Devuan
+- **Flatpaks** (user scope): OpenBubbles, Bottles, VSCodium, LRCGET, LibreOffice, LocalSend, VLC and Sober, plus Extension Manager everywhere except Devuan. GNOME Tweaks (no longer on Flathub) comes from the distro repos on GNOME desktops
 - **Fonts**: the JetBrainsMono, FiraCode, Hack, Meslo and Symbols Nerd Fonts into `~/.local/share/fonts`, and Nimbus Sans set up as **Helvetica** (see below)
 
 Cider needs a licence bought from [cider.sh](https://cider.sh) to actually run; the scripts only install the package.

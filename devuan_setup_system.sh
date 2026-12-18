@@ -73,6 +73,8 @@ if [[ "${OS_ID}" != "devuan" ]]; then
 fi
 # reedman-overlay's packages are built against Debian 13 "Trixie", which is
 # what Excalibur tracks. Third-party repos (Tailscale) only know Debian names.
+# Devuan writes two names here (e.g. "excalibur ceres"); the first is the release.
+OS_CODENAME="${OS_CODENAME%% *}"
 case "${OS_CODENAME}" in
     excalibur) DEBIAN_CODENAME="trixie" ;;
     freia)     DEBIAN_CODENAME="forky" ;;
@@ -112,12 +114,16 @@ fi
 # ------------------------------------------------------------------------------
 # Window Maker Desktop (reedman-overlay)
 # ------------------------------------------------------------------------------
-# The overlay's own bootstrap does the work: it builds the .debs (wm-desktop
-# and the dockapps from source, Equibop from its checked upstream .deb),
-# enables contrib + i386 for Steam through scripts/enable-steam-prereqs.sh,
-# and installs the metapackages with one apt call.
+# reedman-overlay's CI publishes its packages as a signed apt repo on GitHub
+# Pages (wm-desktop, the dockapps, Equibop and the reedmuhn-* metapackages),
+# so this just adds that repo and installs. Steam needs Devuan's contrib
+# component and i386, which the overlay's enable-steam-prereqs.sh switches on.
+# If the hosted repo can't be reached, it falls back to the overlay's
+# bootstrap, which builds the same .debs on this machine.
+REEDMUHN_REPO="https://reedman27.github.io/reedman-overlay/deb"
+REEDMUHN_KEYRING="/usr/share/keyrings/reedmuhn-archive-keyring.gpg"
 OVERLAY_DIR="${HOME}/.local/src/reedman-overlay"
-log_info "Getting reedman-overlay into ${OVERLAY_DIR}..."
+log_info "Getting reedman-overlay into ${OVERLAY_DIR} (for its Steam prerequisites script)..."
 if [[ -d "${OVERLAY_DIR}/.git" ]]; then
     git -C "${OVERLAY_DIR}" pull --ff-only || log_warn "Could not update reedman-overlay; using the copy that's already there."
 else
@@ -125,16 +131,37 @@ else
     git clone https://github.com/Reedman27/reedman-overlay.git "${OVERLAY_DIR}"
 fi
 
-log_info "Installing the tools reedman-overlay needs to build its packages..."
-sudo apt install -y \
-    build-essential dpkg-dev debhelper pkgconf python3 \
-    libx11-dev libxext-dev libxft-dev libfontconfig-dev libdbus-1-dev libwraster-dev
+log_info "Enabling contrib and i386 for Steam..."
+sudo "${OVERLAY_DIR}/scripts/enable-steam-prereqs.sh" || log_warn "Could not enable contrib/i386; Steam may fail to install."
 
-log_info "Installing Window Maker and the ReedMuhn base, desktop and gaming sets..."
-if "${OVERLAY_DIR}/bootstrap.sh" base desktop wmaker gaming; then
-    log_success "Window Maker desktop installed from reedman-overlay."
+REEDMUHN_SETS=(reedmuhn-base reedmuhn-desktop reedmuhn-wmaker reedmuhn-gaming)
+if curl -fsSL "https://reedman27.github.io/reedman-overlay/reedmuhn-archive-keyring.gpg" | sudo tee "${REEDMUHN_KEYRING}" >/dev/null \
+    && [[ -s "${REEDMUHN_KEYRING}" ]] \
+    && curl -fsS -o /dev/null "${REEDMUHN_REPO}/dists/${OS_CODENAME}/InRelease"; then
+    echo "deb [signed-by=${REEDMUHN_KEYRING}] ${REEDMUHN_REPO} ${OS_CODENAME} main" \
+        | sudo tee /etc/apt/sources.list.d/reedmuhn.list >/dev/null
+    sudo apt update
+    log_info "Installing Window Maker and the ReedMuhn base, desktop and gaming sets (prebuilt)..."
+    sudo apt install -y "${REEDMUHN_SETS[@]}" \
+        && log_success "Window Maker desktop installed from the ReedMuhn apt repo." \
+        || log_warn "Installing from the ReedMuhn apt repo failed — scroll up for apt's error."
 else
-    log_warn "reedman-overlay's bootstrap failed — scroll up for its error, fix it, then run '${OVERLAY_DIR}/bootstrap.sh base desktop wmaker gaming' again."
+    sudo rm -f "${REEDMUHN_KEYRING}" /etc/apt/sources.list.d/reedmuhn.list
+    log_warn "The ReedMuhn apt repo isn't reachable for '${OS_CODENAME}'; building the packages locally instead (slower)."
+    # Read the build dependencies straight from the overlay's own package
+    # recipes, so this list can't drift out of date when the overlay changes.
+    mapfile -t OVERLAY_BUILD_DEPS < <(grep -h '^Build-Depends:' "${OVERLAY_DIR}"/deb/hosted/*/debian/control 2>/dev/null \
+        | sed 's/^Build-Depends://' | tr ',' '\n' | sed 's/([^)]*)//g; s/|.*//; s/[[:space:]]//g; s/^debhelper-compat$/debhelper/' \
+        | grep -v '^$' | sort -u || true)
+    sudo apt install -y \
+        build-essential dpkg-dev debhelper pkgconf python3 \
+        libx11-dev libxext-dev libxft-dev libxinerama-dev libfontconfig-dev libdbus-1-dev libwraster-dev \
+        "${OVERLAY_BUILD_DEPS[@]}"
+    if "${OVERLAY_DIR}/bootstrap.sh" base desktop wmaker gaming; then
+        log_success "Window Maker desktop built and installed from reedman-overlay."
+    else
+        log_warn "reedman-overlay's bootstrap failed — scroll up for its error, then run '${OVERLAY_DIR}/bootstrap.sh base desktop wmaker gaming' again."
+    fi
 fi
 
 # ------------------------------------------------------------------------------
@@ -218,7 +245,35 @@ apt_install() {
     sudo apt install -y "$@" || log_warn "Failed to install ${label}."
 }
 [[ -f /etc/apt/sources.list.d/tailscale.list ]] && apt_install "Tailscale" tailscale
-[[ -f /etc/apt/sources.list.d/cider.list ]] && apt_install "Cider (needs a purchased licence from https://cider.sh to run)" cider
+if [[ -f /etc/apt/sources.list.d/cider.list ]]; then
+    if apt-cache show cider >/dev/null 2>&1; then
+        apt_install "Cider (needs a purchased licence from https://cider.sh to run)" cider
+    else
+        log_warn "Cider's apt repo is up but its package index is empty, so apt can't see the package. Installing the newest .deb from the same repo's pool instead (the repo stays set up, so normal updates resume once Cider fixes its index)."
+        case "$(dpkg --print-architecture)" in
+            amd64) CIDER_ARCH="x64" ;;
+            arm64) CIDER_ARCH="arm64" ;;
+            *)     CIDER_ARCH="" ;;
+        esac
+        CIDER_DEB_NAME=""
+        if [[ -n "${CIDER_ARCH}" ]]; then
+            CIDER_DEB_NAME=$(curl -fsSL https://repo.cider.sh/apt/pool/main/ \
+                | grep -o "cider-v[0-9.]*-linux-${CIDER_ARCH}\.deb" | sort -uV | tail -n1 || true)
+        fi
+        if [[ -n "${CIDER_DEB_NAME}" ]]; then
+            CIDER_DEB="$(mktemp --suffix=.deb)"
+            if curl -fsSL -o "${CIDER_DEB}" "https://repo.cider.sh/apt/pool/main/${CIDER_DEB_NAME}" \
+                && sudo apt install -y "${CIDER_DEB}"; then
+                log_success "Cider installed from ${CIDER_DEB_NAME} — remember it needs a purchased license from https://cider.sh to actually run."
+            else
+                log_warn "Could not download or install ${CIDER_DEB_NAME}; check https://cider.sh."
+            fi
+            rm -f "${CIDER_DEB}"
+        else
+            log_warn "Couldn't find a Cider .deb for this CPU in https://repo.cider.sh/apt/pool/main/; skipping Cider."
+        fi
+    fi
+fi
 apt_install "CLI/dev tools" alacritty btop fastfetch neovim zip unzip
 
 # ------------------------------------------------------------------------------
@@ -486,7 +541,7 @@ sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} +
 # ------------------------------------------------------------------------------
 REBOOT_CHOICE=""
 printf '%s' "Reboot now to apply all changes? [y/N]: "
-read -r REBOOT_CHOICE
+read -r REBOOT_CHOICE || true
 case "${REBOOT_CHOICE}" in
     [yY]|[yY][eE][sS])
         log_info "Rebooting now..."

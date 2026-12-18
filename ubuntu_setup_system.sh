@@ -383,7 +383,29 @@ if apt-cache show cider >/dev/null 2>&1; then
         && log_success "Cider installed — remember it needs a purchased license from https://cider.sh to actually run; the apt package alone doesn't include one." \
         || log_warn "Cider failed to install from repo.cider.sh — re-run the script, or check https://cider.sh."
 else
-    log_warn "No cider package showed up after apt update — the Cider repo or its key failed to load above; re-run the script to retry."
+    log_warn "Cider's apt repo is up but its package index is empty, so apt can't see the package. Installing the newest .deb from the same repo's pool instead (the repo stays set up, so normal updates resume once Cider fixes its index)."
+    case "$(dpkg --print-architecture)" in
+        amd64) CIDER_ARCH="x64" ;;
+        arm64) CIDER_ARCH="arm64" ;;
+        *)     CIDER_ARCH="" ;;
+    esac
+    CIDER_DEB_NAME=""
+    if [[ -n "${CIDER_ARCH}" ]]; then
+        CIDER_DEB_NAME=$(curl -fsSL https://repo.cider.sh/apt/pool/main/ \
+            | grep -o "cider-v[0-9.]*-linux-${CIDER_ARCH}\.deb" | sort -uV | tail -n1 || true)
+    fi
+    if [[ -n "${CIDER_DEB_NAME}" ]]; then
+        CIDER_DEB="$(mktemp --suffix=.deb)"
+        if curl -fsSL -o "${CIDER_DEB}" "https://repo.cider.sh/apt/pool/main/${CIDER_DEB_NAME}" \
+            && sudo apt install -y "${CIDER_DEB}"; then
+            log_success "Cider installed from ${CIDER_DEB_NAME} — remember it needs a purchased license from https://cider.sh to actually run."
+        else
+            log_warn "Could not download or install ${CIDER_DEB_NAME}; check https://cider.sh."
+        fi
+        rm -f "${CIDER_DEB}"
+    else
+        log_warn "Couldn't find a Cider .deb for this CPU in https://repo.cider.sh/apt/pool/main/; skipping Cider."
+    fi
 fi
 
 # ------------------------------------------------------------------------------
@@ -400,13 +422,11 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# GNOME Extension Manager & Tweaks - Flatpak, --user scope
+# GNOME Extension Manager - Flatpak, --user scope
 # ------------------------------------------------------------------------------
 log_info "Installing GNOME Extension Manager via Flatpak..."
 flatpak install -y --user flathub com.mattjakeman.ExtensionManager || log_warn "Failed to install Extension Manager via Flatpak."
 
-log_info "Installing GNOME Tweaks via Flatpak..."
-flatpak install -y --user flathub org.gnome.tweaks || log_warn "Failed to install GNOME Tweaks via Flatpak."
 
 # ------------------------------------------------------------------------------
 # Additional Flatpak Apps (pulled from your existing Fedora flatpak list)
@@ -425,6 +445,13 @@ EXTRA_FLATPAKS=(
 for app_id in "${EXTRA_FLATPAKS[@]}"; do
     flatpak install -y --user flathub "${app_id}" || log_warn "Failed to install ${app_id} via Flatpak."
 done
+
+# GNOME Tweaks left Flathub, so it comes from the distro's own repo, and only
+# when GNOME is actually the desktop.
+if command -v gnome-shell >/dev/null 2>&1; then
+    log_info "Installing GNOME Tweaks..."
+    sudo apt install -y gnome-tweaks || log_warn "Failed to install GNOME Tweaks."
+fi
 
 # ------------------------------------------------------------------------------
 # Services & Final Verification
@@ -587,7 +614,7 @@ for cli_tool in alacritty btop fastfetch git neovim zip unzip; do
     check_install_status "${cli_tool}"
 done
 
-for fp_app in "Extension Manager" Tweaks OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
+for fp_app in "Extension Manager" OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
     if flatpak list | grep "${fp_app}" >/dev/null; then
         log_success "${fp_app} (Flatpak) is installed."
     else
@@ -621,7 +648,7 @@ sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} +
 # ------------------------------------------------------------------------------
 REBOOT_CHOICE=""
 printf '%s' "Reboot now to apply all changes? [y/N]: "
-read -r REBOOT_CHOICE
+read -r REBOOT_CHOICE || true
 case "${REBOOT_CHOICE}" in
     [yY]|[yY][eE][sS])
         log_info "Rebooting now..."

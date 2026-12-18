@@ -190,11 +190,17 @@ EXTRA_FLATPAKS=(
     "org.videolan.VLC"                 # VLC
     "org.vinegarhq.Sober"              # Sober - Roblox client
     "com.mattjakeman.ExtensionManager" # GNOME Extension Manager
-    "org.gnome.tweaks"                 # GNOME Tweaks
 )
 for app_id in "${EXTRA_FLATPAKS[@]}"; do
     flatpak install -y --user flathub "${app_id}" || log_warn "Failed to install ${app_id} via Flatpak."
 done
+
+# GNOME Tweaks left Flathub, so it comes from the distro's own repo, and only
+# when GNOME is actually the desktop.
+if command -v gnome-shell >/dev/null 2>&1; then
+    log_info "Installing GNOME Tweaks..."
+    "${ZYPPER[@]}" install gnome-tweaks || log_warn "Failed to install GNOME Tweaks."
+fi
 
 # ------------------------------------------------------------------------------
 # GRUB / Dual-Boot (Windows) Detection
@@ -344,7 +350,7 @@ for pkg in tailscale steam discord Cider alacritty btop fastfetch git neovim zip
         log_warn "${pkg} is NOT installed."
     fi
 done
-for fp_app in "Extension Manager" Tweaks OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
+for fp_app in "Extension Manager" OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
     if flatpak list | grep "${fp_app}" >/dev/null; then
         log_success "${fp_app} (Flatpak) is installed."
     else
@@ -372,7 +378,7 @@ sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} +
 # ------------------------------------------------------------------------------
 REBOOT_CHOICE=""
 printf '%s' "Reboot now to apply all changes? [y/N]: "
-read -r REBOOT_CHOICE
+read -r REBOOT_CHOICE || true
 case "${REBOOT_CHOICE}" in
     [yY]|[yY][eE][sS])
         log_info "Rebooting now..."
