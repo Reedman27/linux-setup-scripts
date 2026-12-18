@@ -44,10 +44,10 @@ trap_error() {
 trap 'trap_error ${LINENO} "$BASH_COMMAND" $?' ERR
 
 # Informational headers
-log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
-log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
-log_warn() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+log_info() { echo -e "${BLUE}[INFO]${NC} $1" >&2; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1" >&2; }
+log_warn() { echo -e "${YELLOW}[WARNING]${NC} $1" >&2; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 
 # Check privileges
 if [[ $EUID -eq 0 ]]; then
@@ -178,7 +178,7 @@ dpkg -s snapd >/dev/null 2>&1 && SNAP_PRESENT=1
 command -v snap >/dev/null 2>&1 && SNAP_PRESENT=1
 [ -d /snap ] && SNAP_PRESENT=1
 [ -d /var/lib/snapd ] && SNAP_PRESENT=1
-dpkg -l | grep -qi '^ii.*snapd' && SNAP_PRESENT=1
+dpkg -l | grep -i '^ii.*snapd' >/dev/null && SNAP_PRESENT=1
 ls /var/lib/snapd/desktop/applications/*snap-store* >/dev/null 2>&1 && SNAP_PRESENT=1
 
 if [ "$SNAP_PRESENT" -eq 1 ]; then
@@ -215,12 +215,18 @@ if [ "$SNAP_PRESENT" -eq 1 ]; then
 
     # Purge the snapd package and any related packages apt knows about
     sudo apt purge -y snapd 2>/dev/null || true
-    sudo apt purge -y $(dpkg -l | awk '/^ii.*snap/ {print $2}') 2>/dev/null || true
+    # Only snapd's own companion packages, matched by NAME. (The old pattern
+    # matched any package whose description mentioned "snap", e.g. snapshot tools.)
+    mapfile -t SNAP_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null \
+        | awk '$1 ~ /^ii/ && $2 ~ /^(snapd|snap-confine|ubuntu-core-launcher|gnome-software-plugin-snap|snapd-desktop-integration)(:|$)/ {print $2}')
+    if (( ${#SNAP_PKGS[@]} )); then
+        sudo apt purge -y "${SNAP_PKGS[@]}" 2>/dev/null || true
+    fi
 
     # Guarded autoremove: dry-run first and bail instead of purging if GNOME
     # or the desktop metapackage would be swept up as a side effect.
     AUTOREMOVE_PREVIEW=$(apt-get -s autoremove --purge 2>/dev/null | grep -E '^Remv' || true)
-    if echo "${AUTOREMOVE_PREVIEW}" | grep -qiE 'gnome|ubuntu-desktop|pop-desktop|cosmic|gdm3'; then
+    if echo "${AUTOREMOVE_PREVIEW}" | grep -iE 'gnome|ubuntu-desktop|pop-desktop|cosmic|gdm3' >/dev/null; then
         log_error "autoremove would remove GNOME/desktop packages as a side effect of the Snap purge — skipping autoremove to protect your desktop."
         log_warn "Review manually with: apt-get -s autoremove --purge"
     else
@@ -232,7 +238,7 @@ if [ "$SNAP_PRESENT" -eq 1 ]; then
     sudo rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /usr/lib/snapd
     sudo rm -f /var/lib/dpkg/info/snapd.* 2>/dev/null || true
     # Remove any stray Snap Store launcher entries that survive the purge
-    sudo find /usr/share/applications /var/lib/snapd 2>/dev/null -iname "*snap-store*" -delete 2>/dev/null || true
+    sudo find /usr/share/applications /var/lib/snapd -iname "*snap-store*" -delete 2>/dev/null || true
     rm -f "$HOME/.local/share/applications/"*snap-store* 2>/dev/null || true
 
     # Prevent snapd from getting reinstalled accidentally by apt updates
@@ -259,12 +265,6 @@ sudo flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/
 flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
 # ------------------------------------------------------------------------------
-# Waterfox Browser (Flatpak — no official apt repo, PPA, or .deb exists)
-# ------------------------------------------------------------------------------
-log_info "Installing Waterfox via Flatpak..."
-flatpak install -y --user flathub net.waterfox.waterfox || log_warn "Failed to install Waterfox via Flatpak."
-
-# ------------------------------------------------------------------------------
 # Tailscale Installation
 # ------------------------------------------------------------------------------
 if dpkg -s tailscale >/dev/null 2>&1; then
@@ -282,30 +282,20 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Cider Installation
+# Cider Repository (Cider Collective's official apt repo)
 # ------------------------------------------------------------------------------
-# NOTE: repo.cider.sh is a small third-party repo and has a history of being
-# unreachable / rotating its signing key without notice. Because this script
-# runs under `set -Eeuo pipefail` with an ERR trap, blindly writing a repo
-# file here and letting a later `apt update` fail on it would abort the
-# ENTIRE script (Steam, Discord, everything downstream). So: verify
-# the key AND the repo respond before committing anything, and never let
-# this one optional repo take the whole run down with it.
-log_info "Configuring Cider repository..."
-# Cider's documented key endpoint is /APT-GPG-KEY (not /apt/pubkey.gpg, which
-# was the previous bug here and the actual cause of the NO_PUBKEY errors).
-CIDER_KEY_TMP="$(mktemp)"
-if curl -fsSL --connect-timeout 5 -o "${CIDER_KEY_TMP}" https://repo.cider.sh/APT-GPG-KEY 2>/dev/null \
-    && gpg --dearmor < "${CIDER_KEY_TMP}" | sudo tee /usr/share/keyrings/cider-archive-keyring.gpg >/dev/null \
-    && curl -sSf -o /dev/null --connect-timeout 5 https://repo.cider.sh/apt/dists/stable/Release 2>/dev/null; then
+# Taken from Cider's own instructions at https://cider.sh. The repo is always
+# added; only a failed key download skips it, because a source with no key
+# would make every later 'apt update' fail. Cider still needs a purchased
+# licence from cider.sh to actually run.
+log_info "Adding the Cider Collective apt repository..."
+if curl -fsSL https://repo.cider.sh/APT-GPG-KEY | sudo gpg --dearmor --yes -o /usr/share/keyrings/cider-archive-keyring.gpg; then
     echo "deb [signed-by=/usr/share/keyrings/cider-archive-keyring.gpg] https://repo.cider.sh/apt stable main" \
         | sudo tee /etc/apt/sources.list.d/cider.list >/dev/null
-    log_success "Cider repository verified and configured."
+    log_success "Cider repository added."
 else
-    log_warn "Cider repository (repo.cider.sh) is unreachable or its key could not be verified. Skipping it so it doesn't break 'apt update' later — Cider install will simply be skipped further down."
-    sudo rm -f /usr/share/keyrings/cider-archive-keyring.gpg /etc/apt/sources.list.d/cider.list
+    log_warn "Could not download Cider's signing key from https://repo.cider.sh/APT-GPG-KEY; skipping the Cider repo this run (re-run the script to retry)."
 fi
-rm -f "${CIDER_KEY_TMP}"
 
 # ------------------------------------------------------------------------------
 # Fastfetch (installed standalone, decoupled from the CLI tools group below)
@@ -425,17 +415,6 @@ EOF
 log_success "Frosted-glass Alacritty theme written to ${ALACRITTY_CONFIG_FILE}."
 
 # ------------------------------------------------------------------------------
-# User-Requested Desktop Apps
-# ------------------------------------------------------------------------------
-log_info "Installing additional desktop apps..."
-sudo apt install -y \
-    rhythmbox \
-    gnome-calculator \
-    gnome-disk-utility \
-    gnome-system-monitor \
-    kid3-qt
-
-# ------------------------------------------------------------------------------
 # Steam Prep (Multiarch)
 # ------------------------------------------------------------------------------
 log_info "Enabling 32-bit (i386) architecture for Steam..."
@@ -454,7 +433,7 @@ GRUB_DEFAULT_FILE="/etc/default/grub"
 BOOTLOADER=""
 if [[ -f "${GRUB_DEFAULT_FILE}" ]]; then
     BOOTLOADER="grub"
-elif command -v bootctl >/dev/null 2>&1 && bootctl status 2>/dev/null | grep -qi "systemd-boot"; then
+elif command -v bootctl >/dev/null 2>&1 && bootctl status 2>/dev/null | grep -i "systemd-boot" >/dev/null; then
     BOOTLOADER="systemd-boot"
 fi
 
@@ -488,7 +467,7 @@ case "${BOOTLOADER}" in
             while IFS= read -r win_line; do
                 WIN_GPT_UUID=$(echo "${win_line}" | grep -oP '(?<=GPT,)[0-9a-fA-F-]{36}' | tr '[:upper:]' '[:lower:]')
                 [[ -z "${WIN_GPT_UUID}" ]] && continue
-                if echo "${LIVE_PARTUUIDS}" | grep -qx "${WIN_GPT_UUID}"; then
+                if echo "${LIVE_PARTUUIDS}" | grep -x "${WIN_GPT_UUID}" >/dev/null; then
                     WIN_PART=$(lsblk -no NAME,PARTUUID | awk -v u="${WIN_GPT_UUID}" 'tolower($2)==u{print $1}')
                     log_success "Live Windows Boot Manager confirmed on partition ${WIN_PART} (matches a real partition on this disk, not a stale NVRAM entry). Since it's registered directly with the firmware, use your machine's firmware boot menu at power-on (commonly F12/F10/Esc) to reach it, or run 'sudo efibootmgr' to note its Boot#### number and boot it once with 'sudo efibootmgr -n <num>' + reboot."
                     WIN_ENTRY_FOUND=true
@@ -537,34 +516,23 @@ log_info "Installing Cider..."
 if apt-cache show cider >/dev/null 2>&1; then
     sudo apt install -y cider \
         && log_success "Cider installed — remember it needs a purchased license from https://cider.sh to actually run; the apt package alone doesn't include one." \
-        || log_warn "cider package was listed but failed to install — grab the AppImage manually from https://cider.sh instead."
+        || log_warn "Cider failed to install from repo.cider.sh — re-run the script, or check https://cider.sh."
 else
-    log_warn "Cider package was not found in the custom repository. Skipping (Flatpak build is outdated, not used) — grab the AppImage manually from https://cider.sh if you still want it. Either way, a purchased license from cider.sh is required to use it."
+    log_warn "No cider package showed up after apt update — the Cider repo or its key failed to load above; re-run the script to retry."
 fi
 
 # ------------------------------------------------------------------------------
 # Discord Installation (no apt repo; official .deb)
 # ------------------------------------------------------------------------------
 log_info "Installing Discord..."
-DISCORD_DEB="/tmp/discord.deb"
+DISCORD_DEB="$(mktemp --suffix=.deb)"
 if curl -fsSL -o "${DISCORD_DEB}" "https://discord.com/api/download?platform=linux&format=deb"; then
     sudo apt install -y "${DISCORD_DEB}" || log_warn "Downloaded Discord's .deb but the install failed — check ${DISCORD_DEB} manually."
     rm -f "${DISCORD_DEB}"
 else
+    rm -f "${DISCORD_DEB}"
     log_warn "Could not download Discord .deb; skipping."
 fi
-
-# ------------------------------------------------------------------------------
-# Nheko (Matrix client) - Flatpak, --user scope to match your existing setup
-# ------------------------------------------------------------------------------
-log_info "Installing Nheko (Matrix client) via Flatpak..."
-flatpak install -y --user flathub im.nheko.Nheko || log_warn "Failed to install Nheko via Flatpak."
-
-# ------------------------------------------------------------------------------
-# Aonsoku (Navidrome/Subsonic music client) - Flatpak, --user scope
-# ------------------------------------------------------------------------------
-log_info "Installing Aonsoku via Flatpak..."
-flatpak install -y --user flathub io.github.victoralvesf.aonsoku || log_warn "Failed to install Aonsoku via Flatpak."
 
 # ------------------------------------------------------------------------------
 # GNOME Extension Manager & Tweaks - Flatpak, --user scope
@@ -581,54 +549,17 @@ flatpak install -y --user flathub org.gnome.tweaks || log_warn "Failed to instal
 log_info "Installing additional Flatpak apps..."
 EXTRA_FLATPAKS=(
     "app.openbubbles.OpenBubbles"      # OpenBubbles - iMessage client
-    "com.protonvpn.www"                # Proton VPN
     "com.usebottles.bottles"           # Bottles - Wine prefix manager
     "com.vscodium.codium"              # VSCodium
-    "io.github.unknownskl.greenlight"  # Greenlight - xCloud/Xbox home streaming
     "net.lrclib.lrcget"                # LRCGET - lyrics downloader
-    "org.gnome.Geary"                  # Geary - email client
     "org.libreoffice.LibreOffice"      # LibreOffice
     "org.localsend.localsend_app"      # LocalSend
-    "org.mozilla.thunderbird_esr"      # Thunderbird
     "org.videolan.VLC"                 # VLC
     "org.vinegarhq.Sober"              # Sober - Roblox client
 )
 for app_id in "${EXTRA_FLATPAKS[@]}"; do
     flatpak install -y --user flathub "${app_id}" || log_warn "Failed to install ${app_id} via Flatpak."
 done
-
-# ------------------------------------------------------------------------------
-# LibrePods (AirPods on Linux) - AppImage, no apt/Flatpak package
-# ------------------------------------------------------------------------------
-log_info "Installing AppImage support..."
-sudo apt install -y libfuse2t64 || sudo apt install -y libfuse2 || log_warn "Could not install a libfuse2 package by either name — AppImages may not run without it."
-sudo apt install -y jq
-flatpak install -y --user flathub io.github.probonopd.AppImageLauncher 2>/dev/null || true
-
-log_info "Installing LibrePods..."
-LIBREPODS_DIR="${HOME}/.local/bin"
-mkdir -p "${LIBREPODS_DIR}"
-
-# NOTE: LibrePods publishes its AppImage as a GitHub *pre-release*, so the
-# /releases/latest endpoint (which only returns full releases) misses it.
-# We pull the full releases list instead and take the newest entry that
-# actually has an AppImage asset attached.
-LIBREPODS_RELEASES_JSON=$(curl -fsSL "https://api.github.com/repos/kavishdevar/librepods/releases" || true)
-LIBREPODS_URL=""
-if [[ -n "${LIBREPODS_RELEASES_JSON}" ]]; then
-    LIBREPODS_URL=$(echo "${LIBREPODS_RELEASES_JSON}" | jq -r '
-        [.[] | select(any(.assets[]?; .name | test("AppImage"; "i")))][0].assets[]?
-        | select(.name | test("AppImage"; "i"))
-        | .browser_download_url' 2>/dev/null | head -n1)
-fi
-
-if [[ -n "${LIBREPODS_URL}" && "${LIBREPODS_URL}" != "null" ]]; then
-    curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage" "${LIBREPODS_URL}"
-    chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
-    log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
-else
-    log_warn "Could not find a LibrePods AppImage release (it may only be under GitHub Actions artifacts, which require a logged-in browser to download). Check https://github.com/kavishdevar/librepods/releases manually."
-fi
 
 # ------------------------------------------------------------------------------
 # Services & Final Verification
@@ -641,13 +572,70 @@ fi
 
 log_info "Cleaning up local packages and cache..."
 FINAL_AUTOREMOVE_PREVIEW=$(apt-get -s autoremove 2>/dev/null | grep -E '^Remv' || true)
-if echo "${FINAL_AUTOREMOVE_PREVIEW}" | grep -qiE 'gnome|ubuntu-desktop|pop-desktop|cosmic|gdm3'; then
+if echo "${FINAL_AUTOREMOVE_PREVIEW}" | grep -iE 'gnome|ubuntu-desktop|pop-desktop|cosmic|gdm3' >/dev/null; then
     log_error "Final autoremove would remove GNOME/desktop packages — skipping to protect your desktop."
     log_warn "Review manually with: apt-get -s autoremove"
 else
     sudo apt autoremove -y
 fi
 sudo apt autoclean
+
+# ------------------------------------------------------------------------------
+# Fonts: Nerd Fonts + Helvetica
+# ------------------------------------------------------------------------------
+# Nerd Fonts come from the official ryanoasis/nerd-fonts release tarballs and
+# go into ~/.local/share/fonts, where every app (Flatpaks included) sees them.
+# Real Helvetica is a paid Linotype font that no distro is allowed to ship, so
+# this installs Nimbus Sans from URW's free base-35 set (drawn as Helvetica's
+# metric-compatible stand-in) and tells fontconfig to use it whenever anything
+# asks for "Helvetica". If you own the real Helvetica, drop its files into
+# ~/.local/share/fonts and it wins over the alias automatically.
+log_info "Installing font tools and Nimbus Sans (Helvetica)..."
+sudo apt install -y fontconfig xz-utils fonts-urw-base35
+
+NERD_FONTS=(JetBrainsMono FiraCode Hack Meslo NerdFontsSymbolsOnly)
+NERD_DIR="${HOME}/.local/share/fonts/NerdFonts"
+mkdir -p "${NERD_DIR}"
+for nf in "${NERD_FONTS[@]}"; do
+    if compgen -G "${NERD_DIR}/${nf}/*" >/dev/null; then
+        log_info "${nf} Nerd Font already installed — skipping."
+        continue
+    fi
+    NF_TMP="$(mktemp -d)"
+    if curl -fsSL -o "${NF_TMP}/${nf}.tar.xz" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/${nf}.tar.xz" \
+        && mkdir -p "${NERD_DIR}/${nf}" \
+        && tar -xJf "${NF_TMP}/${nf}.tar.xz" -C "${NERD_DIR}/${nf}"; then
+        log_success "${nf} Nerd Font installed."
+    else
+        rm -rf "${NERD_DIR:?}/${nf}"
+        log_warn "Could not download the ${nf} Nerd Font; skipping."
+    fi
+    rm -rf "${NF_TMP}"
+done
+
+FC_CONF_DIR="${HOME}/.config/fontconfig/conf.d"
+mkdir -p "${FC_CONF_DIR}"
+cat > "${FC_CONF_DIR}/60-helvetica.conf" <<'FCEOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<!-- Written by linux-setup-scripts: use Nimbus Sans wherever Helvetica is asked for. -->
+<fontconfig>
+  <alias binding="same">
+    <family>Helvetica</family>
+    <prefer><family>Nimbus Sans</family><family>Nimbus Sans L</family><family>TeX Gyre Heros</family></prefer>
+  </alias>
+  <alias binding="same">
+    <family>Helvetica Neue</family>
+    <prefer><family>Nimbus Sans</family><family>Nimbus Sans L</family><family>TeX Gyre Heros</family></prefer>
+  </alias>
+</fontconfig>
+FCEOF
+fc-cache -f >/dev/null 2>&1 || log_warn "fc-cache failed; the new fonts will show up after you log in again."
+if fc-match Helvetica 2>/dev/null | grep -i 'nimbus\|heros\|helvetica' >/dev/null; then
+    log_success "Fonts installed; Helvetica resolves to: $(fc-match Helvetica)"
+else
+    log_warn "Helvetica doesn't resolve to Nimbus Sans yet ($(fc-match Helvetica 2>/dev/null)); it will fall back to the default sans."
+fi
 
 # ------------------------------------------------------------------------------
 # Oh My Zsh + Plugins (the shared .zshrc pulled below assumes these exist)
@@ -695,9 +683,11 @@ if [[ -f "${HOME}/.zshrc" ]]; then
     cp "${HOME}/.zshrc" "${HOME}/.zshrc.bak.$(date +%s)"
     log_info "Backed up existing ~/.zshrc before overwriting."
 fi
-if curl -fsSL -o "${HOME}/.zshrc" "${ZSHRC_URL}"; then
+ZSHRC_TMP="$(mktemp)"
+if curl -fsSL -o "${ZSHRC_TMP}" "${ZSHRC_URL}" && [[ -s "${ZSHRC_TMP}" ]] && mv -f "${ZSHRC_TMP}" "${HOME}/.zshrc"; then
     log_success "Downloaded .zshrc to ${HOME}/.zshrc."
 else
+    rm -f "${ZSHRC_TMP}"
     log_warn "Could not download .zshrc from ${ZSHRC_URL} — leaving your existing config as-is."
 fi
 log_info "Restart your shell (or 'source ~/.zshrc') to pick up the new config."
@@ -732,18 +722,8 @@ for cli_tool in alacritty btop fastfetch git neovim zip unzip; do
     check_install_status "${cli_tool}"
 done
 
-for desktop_app in rhythmbox gnome-calculator gnome-disk-utility gnome-system-monitor kid3-qt; do
-    check_install_status "${desktop_app}"
-done
-
-if [[ -x "${HOME}/.local/bin/librepods.AppImage" ]]; then
-    log_success "LibrePods AppImage is installed."
-else
-    log_warn "LibrePods AppImage could not be verified."
-fi
-
-for fp_app in Waterfox Nheko Aonsoku "Extension Manager" Tweaks OpenBubbles "Proton VPN" Bottles VSCodium Greenlight LRCGET Geary LibreOffice LocalSend Thunderbird VLC Sober; do
-    if flatpak list | grep -q "${fp_app}"; then
+for fp_app in "Extension Manager" Tweaks OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
+    if flatpak list | grep "${fp_app}" >/dev/null; then
         log_success "${fp_app} (Flatpak) is installed."
     else
         log_warn "${fp_app} installation could not be verified."
@@ -768,8 +748,8 @@ echo "========================================================"
 # purge, apt itself), and it's easy for something under $HOME to accidentally
 # end up root-owned along the way. Hand everything in $HOME back to you
 # before finishing up.
-log_info "Fixing ownership of ${HOME} back to ${USER}..."
-sudo chown -R "${USER}:${USER}" "${HOME}"
+log_info "Handing any files not owned by you in ${HOME} back to ${USER}..."
+sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 # ------------------------------------------------------------------------------
 # Reboot Prompt

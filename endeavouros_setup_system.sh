@@ -2,14 +2,15 @@
 # ==============================================================================
 # endeavouros_setup_system.sh
 # Made by reedman27
-# Supports: EndeavourOS (rolling release, any current ISO/point release).
+# Supports: EndeavourOS (rolling release, any current ISO/point release),
+#           plain Arch Linux, and other Arch-based installs that use pacman.
 # ==============================================================================
 # This script is completely safe to rerun (idempotent) and logs actions to a
 # file, same as the other scripts in this repo. EndeavourOS is vanilla Arch
 # underneath (pacman, no dpkg/apt anywhere), so the package-manager plumbing
 # here looks nothing like the Ubuntu/Pop!_OS/Vanilla scripts even though the
-# end result (Waterfox, Tailscale, Steam, Discord, Cider, LibrePods, the shared
-# zsh setup) is the same lineup.
+# end result (Tailscale, Steam, Discord, Cider, the Flatpaks, fonts and the
+# shared zsh setup) is the same lineup.
 #
 # There is deliberately NO Snap section -- Arch doesn't ship it and nothing
 # here pulls it in.
@@ -39,10 +40,10 @@ trap_error() {
 }
 trap 'trap_error ${LINENO} "$BASH_COMMAND" $?' ERR
 
-log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
-log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
-log_warn() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+log_info() { echo -e "${BLUE}[INFO]${NC} $1" >&2; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1" >&2; }
+log_warn() { echo -e "${YELLOW}[WARNING]${NC} $1" >&2; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 
 if [[ $EUID -eq 0 ]]; then
     log_error "Please run this script as your regular user (with sudo privileges), not as root directly."
@@ -60,15 +61,16 @@ log_info "Log file: ${LOG_FILE}"
 if [ -f /etc/os-release ]; then
     OS_ID=$(grep -oP '(?<=^ID=).*' /etc/os-release 2>/dev/null | tr -d '"' || true)
 else
-    log_error "Could not read /etc/os-release. Is this an EndeavourOS system?"
+    log_error "Could not read /etc/os-release. Is this an EndeavourOS/Arch system?"
     exit 1
 fi
 
-if [[ "${OS_ID}" != "endeavouros" ]]; then
-    log_error "This script requires EndeavourOS (detected ID='${OS_ID}'). Refusing to run — it assumes pacman + an AUR helper are the package managers, and installs an EndeavourOS-specific package set."
+OS_ID_LIKE=$(grep -oP '(?<=^ID_LIKE=).*' /etc/os-release 2>/dev/null | tr -d '"' || true)
+if [[ "${OS_ID}" != "endeavouros" && "${OS_ID}" != "arch" && " ${OS_ID_LIKE} " != *" arch "* ]]; then
+    log_error "This script requires EndeavourOS, Arch Linux or an Arch-based distro (detected ID='${OS_ID}'). Refusing to run — it assumes pacman + an AUR helper are the package managers."
     exit 1
 fi
-log_info "Detected EndeavourOS."
+log_info "Detected ${OS_ID} (Arch-based)."
 
 if ! command -v pacman >/dev/null 2>&1; then
     log_error "pacman isn't available — this doesn't look like a working Arch/EndeavourOS install."
@@ -106,9 +108,9 @@ fi
 # ------------------------------------------------------------------------------
 # AUR Helper (paru)
 # ------------------------------------------------------------------------------
-# Cider and Waterfox below only exist in the AUR, not the official repos, so
-# an AUR helper is a hard requirement here, not an optional nicety. paru-bin is
-# used instead of plain `paru` so bootstrapping it doesn't require compiling
+# Nothing below needs the AUR any more (Cider comes from its own repo), but
+# paru is the everyday AUR helper on this setup, so it still gets installed.
+# paru-bin is used instead of plain `paru` so bootstrapping it doesn't require compiling
 # Rust from source on a machine that, at this point in the script, has
 # nothing but base-devel on it yet.
 if command -v paru >/dev/null 2>&1; then
@@ -119,15 +121,15 @@ else
     if git clone --depth=1 https://aur.archlinux.org/paru-bin.git "${PARU_BUILD_DIR}/paru-bin"; then
         (cd "${PARU_BUILD_DIR}/paru-bin" && makepkg -si --noconfirm) \
             && log_success "paru installed." \
-            || log_error "makepkg failed to build/install paru-bin. Check the output above and re-run."
+            || log_warn "makepkg failed to build/install paru-bin. Check the output above and re-run."
     else
-        log_error "Could not clone paru-bin from the AUR — check your network connection and re-run."
+        log_warn "Could not clone paru-bin from the AUR — check your network connection and re-run."
     fi
     rm -rf "${PARU_BUILD_DIR}"
 fi
 
 if ! command -v paru >/dev/null 2>&1; then
-    log_error "paru still isn't on PATH after the install attempt above — AUR packages (Waterfox, Cider) will be skipped further down."
+    log_warn "paru still isn't on PATH after the install attempt above — install it by hand if you want AUR packages."
 fi
 
 # ------------------------------------------------------------------------------
@@ -152,6 +154,10 @@ else
     # Uncomment both lines of that specific pair rather than every commented
     # line in the file.
     sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
+    if ! grep -qE '^\[multilib\]' /etc/pacman.conf && ! grep -qE '^#\[multilib\]' /etc/pacman.conf; then
+        # Some minimal images strip the block entirely instead of commenting it.
+        printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' | sudo tee -a /etc/pacman.conf >/dev/null
+    fi
     if grep -qE '^\[multilib\]' /etc/pacman.conf; then
         log_success "multilib enabled."
     else
@@ -159,18 +165,6 @@ else
     fi
 fi
 sudo pacman -Sy --noconfirm
-
-# ------------------------------------------------------------------------------
-# Waterfox Browser (AUR)
-# ------------------------------------------------------------------------------
-if pacman -Qi waterfox-bin >/dev/null 2>&1; then
-    log_info "Waterfox is already installed — skipping."
-elif command -v paru >/dev/null 2>&1; then
-    log_info "Installing Waterfox (waterfox-bin, AUR)..."
-    paru -S --noconfirm waterfox-bin || log_warn "Failed to install waterfox-bin via paru."
-else
-    log_warn "Skipping Waterfox — no AUR helper available."
-fi
 
 # ------------------------------------------------------------------------------
 # Tailscale (official extra repo)
@@ -189,21 +183,36 @@ log_info "Installing Steam..."
 sudo pacman -S --needed --noconfirm steam
 
 # ------------------------------------------------------------------------------
-# Cider (AUR, guarded the same way as the apt scripts probe repo.cider.sh)
+# Cider (Cider Collective's official pacman repo)
 # ------------------------------------------------------------------------------
-# NOTE: Cider Collective requires a purchased license from cider.sh to
-# actually use it even though the package installs for free.
-log_info "Installing Cider..."
-if command -v paru >/dev/null 2>&1; then
-    if paru -Si cider-bin >/dev/null 2>&1; then
-        paru -S --noconfirm cider-bin \
-            && log_success "Cider installed — remember it needs a purchased license from https://cider.sh to actually run." \
-            || log_warn "cider-bin was found in the AUR but failed to build/install — grab the AppImage manually from https://cider.sh instead."
-    else
-        log_warn "cider-bin isn't in the AUR right now — grab the AppImage manually from https://cider.sh if you still want it."
-    fi
+# Taken from Cider's own instructions at https://cider.sh: import their signing
+# key, add the [cidercollective] repo, then install `cider`. The repo is
+# always added; only a failed key import skips it, because pacman refuses a
+# repo whose signatures it can't check. Cider still needs a purchased licence
+# from cider.sh to actually run.
+CIDER_KEY_ID="A0CD6B993438E22634450CDD2A236C3F42A61682"
+log_info "Setting up the Cider Collective pacman repository..."
+if pacman -Qi cider >/dev/null 2>&1 || pacman -Qi cider-bin >/dev/null 2>&1; then
+    log_info "Cider is already installed — skipping."
 else
-    log_warn "Skipping Cider — no AUR helper available."
+    CIDER_REPO_OK=false
+    if grep -q '^\[cidercollective\]' /etc/pacman.conf; then
+        CIDER_REPO_OK=true
+    elif curl -fsSL https://repo.cider.sh/ARCH-GPG-KEY | sudo pacman-key --add - \
+        && sudo pacman-key --lsign-key "${CIDER_KEY_ID}"; then
+        printf '\n# Cider Collective Repository\n[cidercollective]\nSigLevel = Required TrustedOnly\nServer = https://repo.cider.sh/arch\n' \
+            | sudo tee -a /etc/pacman.conf >/dev/null
+        CIDER_REPO_OK=true
+        log_success "Cider repository added."
+    else
+        log_warn "Could not import Cider's signing key from https://repo.cider.sh/ARCH-GPG-KEY; skipping Cider this run (re-run the script to retry)."
+    fi
+    if [[ "${CIDER_REPO_OK}" == true ]]; then
+        sudo pacman -Sy --noconfirm
+        sudo pacman -S --needed --noconfirm cider \
+            && log_success "Cider installed — remember it needs a purchased license from https://cider.sh to actually run." \
+            || log_warn "Cider failed to install from repo.cider.sh — re-run the script, or check https://cider.sh."
+    fi
 fi
 
 # ------------------------------------------------------------------------------
@@ -230,73 +239,24 @@ sudo pacman -S --needed --noconfirm \
     unzip
 
 # ------------------------------------------------------------------------------
-# User-Requested Desktop Apps
-# ------------------------------------------------------------------------------
-log_info "Installing additional desktop apps..."
-sudo pacman -S --needed --noconfirm \
-    rhythmbox \
-    gnome-calculator \
-    gnome-disk-utility \
-    gnome-system-monitor \
-    kid3-qt
-
-# ------------------------------------------------------------------------------
 # Additional Flatpak Apps
 # ------------------------------------------------------------------------------
 log_info "Installing additional Flatpak apps..."
 EXTRA_FLATPAKS=(
     "app.openbubbles.OpenBubbles"      # OpenBubbles - iMessage client
-    "com.protonvpn.www"                # Proton VPN
     "com.usebottles.bottles"           # Bottles - Wine prefix manager
     "com.vscodium.codium"              # VSCodium
-    "io.github.unknownskl.greenlight"  # Greenlight - xCloud/Xbox home streaming
     "net.lrclib.lrcget"                # LRCGET - lyrics downloader
-    "org.gnome.Geary"                  # Geary - email client
     "org.libreoffice.LibreOffice"      # LibreOffice
     "org.localsend.localsend_app"      # LocalSend
-    "org.mozilla.thunderbird_esr"      # Thunderbird
     "org.videolan.VLC"                 # VLC
     "org.vinegarhq.Sober"              # Sober - Roblox client
-    "im.nheko.Nheko"                   # Nheko - Matrix client
-    "io.github.victoralvesf.aonsoku"   # Aonsoku - Navidrome/Subsonic client
     "com.mattjakeman.ExtensionManager" # GNOME Extension Manager
     "org.gnome.tweaks"                 # GNOME Tweaks
 )
 for app_id in "${EXTRA_FLATPAKS[@]}"; do
     flatpak install -y --user flathub "${app_id}" || log_warn "Failed to install ${app_id} via Flatpak."
 done
-
-# ------------------------------------------------------------------------------
-# LibrePods (AirPods on Linux) - AppImage, no pacman/AUR/Flatpak package
-# ------------------------------------------------------------------------------
-log_info "Installing AppImage support..."
-sudo pacman -S --needed --noconfirm fuse2
-flatpak install -y --user flathub io.github.probonopd.AppImageLauncher 2>/dev/null || true
-
-log_info "Installing LibrePods..."
-LIBREPODS_DIR="${HOME}/.local/bin"
-mkdir -p "${LIBREPODS_DIR}"
-
-# NOTE: LibrePods publishes its AppImage as a GitHub *pre-release*, so the
-# /releases/latest endpoint (which only returns full releases) misses it.
-# We pull the full releases list instead and take the newest entry that
-# actually has an AppImage asset attached.
-LIBREPODS_RELEASES_JSON=$(curl -fsSL "https://api.github.com/repos/kavishdevar/librepods/releases" || true)
-LIBREPODS_URL=""
-if [[ -n "${LIBREPODS_RELEASES_JSON}" ]]; then
-    LIBREPODS_URL=$(echo "${LIBREPODS_RELEASES_JSON}" | jq -r '
-        [.[] | select(any(.assets[]?; .name | test("AppImage"; "i")))][0].assets[]?
-        | select(.name | test("AppImage"; "i"))
-        | .browser_download_url' 2>/dev/null | head -n1)
-fi
-
-if [[ -n "${LIBREPODS_URL}" && "${LIBREPODS_URL}" != "null" ]]; then
-    curl -fsSL -o "${LIBREPODS_DIR}/librepods.AppImage" "${LIBREPODS_URL}"
-    chmod +x "${LIBREPODS_DIR}/librepods.AppImage"
-    log_success "LibrePods installed to ${LIBREPODS_DIR}/librepods.AppImage (add it to Bluetooth pairing/tray as needed)."
-else
-    log_warn "Could not find a LibrePods AppImage release (it may only be under GitHub Actions artifacts, which require a logged-in browser to download). Check https://github.com/kavishdevar/librepods/releases manually."
-fi
 
 # ------------------------------------------------------------------------------
 # Bootloader / Dual-Boot (Windows) Detection
@@ -310,7 +270,7 @@ GRUB_DEFAULT_FILE="/etc/default/grub"
 BOOTLOADER=""
 if [[ -f "${GRUB_DEFAULT_FILE}" ]]; then
     BOOTLOADER="grub"
-elif command -v bootctl >/dev/null 2>&1 && bootctl status 2>/dev/null | grep -qi "systemd-boot"; then
+elif command -v bootctl >/dev/null 2>&1 && bootctl status 2>/dev/null | grep -i "systemd-boot" >/dev/null; then
     BOOTLOADER="systemd-boot"
 fi
 
@@ -337,7 +297,7 @@ case "${BOOTLOADER}" in
             while IFS= read -r win_line; do
                 WIN_GPT_UUID=$(echo "${win_line}" | grep -oP '(?<=GPT,)[0-9a-fA-F-]{36}' | tr '[:upper:]' '[:lower:]')
                 [[ -z "${WIN_GPT_UUID}" ]] && continue
-                if echo "${LIVE_PARTUUIDS}" | grep -qx "${WIN_GPT_UUID}"; then
+                if echo "${LIVE_PARTUUIDS}" | grep -x "${WIN_GPT_UUID}" >/dev/null; then
                     WIN_PART=$(lsblk -no NAME,PARTUUID | awk -v u="${WIN_GPT_UUID}" 'tolower($2)==u{print $1}')
                     log_success "Live Windows Boot Manager confirmed on partition ${WIN_PART}. Use your machine's firmware boot menu at power-on (commonly F12/F10/Esc) to reach it, or run 'sudo efibootmgr' to note its Boot#### number and boot it once with 'sudo efibootmgr -n <num>' + reboot."
                     WIN_ENTRY_FOUND=true
@@ -355,6 +315,63 @@ case "${BOOTLOADER}" in
         log_warn "Could not determine active bootloader (no /etc/default/grub, and 'bootctl status' didn't report systemd-boot) — skipping Windows dual-boot detection."
         ;;
 esac
+
+# ------------------------------------------------------------------------------
+# Fonts: Nerd Fonts + Helvetica
+# ------------------------------------------------------------------------------
+# Nerd Fonts come from the official ryanoasis/nerd-fonts release tarballs and
+# go into ~/.local/share/fonts, where every app (Flatpaks included) sees them.
+# Real Helvetica is a paid Linotype font that no distro is allowed to ship, so
+# this installs Nimbus Sans from URW's free base-35 set (drawn as Helvetica's
+# metric-compatible stand-in) and tells fontconfig to use it whenever anything
+# asks for "Helvetica". If you own the real Helvetica, drop its files into
+# ~/.local/share/fonts and it wins over the alias automatically.
+log_info "Installing font tools and Nimbus Sans (Helvetica)..."
+sudo pacman -S --needed --noconfirm fontconfig xz gsfonts
+
+NERD_FONTS=(JetBrainsMono FiraCode Hack Meslo NerdFontsSymbolsOnly)
+NERD_DIR="${HOME}/.local/share/fonts/NerdFonts"
+mkdir -p "${NERD_DIR}"
+for nf in "${NERD_FONTS[@]}"; do
+    if compgen -G "${NERD_DIR}/${nf}/*" >/dev/null; then
+        log_info "${nf} Nerd Font already installed — skipping."
+        continue
+    fi
+    NF_TMP="$(mktemp -d)"
+    if curl -fsSL -o "${NF_TMP}/${nf}.tar.xz" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/${nf}.tar.xz" \
+        && mkdir -p "${NERD_DIR}/${nf}" \
+        && tar -xJf "${NF_TMP}/${nf}.tar.xz" -C "${NERD_DIR}/${nf}"; then
+        log_success "${nf} Nerd Font installed."
+    else
+        rm -rf "${NERD_DIR:?}/${nf}"
+        log_warn "Could not download the ${nf} Nerd Font; skipping."
+    fi
+    rm -rf "${NF_TMP}"
+done
+
+FC_CONF_DIR="${HOME}/.config/fontconfig/conf.d"
+mkdir -p "${FC_CONF_DIR}"
+cat > "${FC_CONF_DIR}/60-helvetica.conf" <<'FCEOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<!-- Written by linux-setup-scripts: use Nimbus Sans wherever Helvetica is asked for. -->
+<fontconfig>
+  <alias binding="same">
+    <family>Helvetica</family>
+    <prefer><family>Nimbus Sans</family><family>Nimbus Sans L</family><family>TeX Gyre Heros</family></prefer>
+  </alias>
+  <alias binding="same">
+    <family>Helvetica Neue</family>
+    <prefer><family>Nimbus Sans</family><family>Nimbus Sans L</family><family>TeX Gyre Heros</family></prefer>
+  </alias>
+</fontconfig>
+FCEOF
+fc-cache -f >/dev/null 2>&1 || log_warn "fc-cache failed; the new fonts will show up after you log in again."
+if fc-match Helvetica 2>/dev/null | grep -i 'nimbus\|heros\|helvetica' >/dev/null; then
+    log_success "Fonts installed; Helvetica resolves to: $(fc-match Helvetica)"
+else
+    log_warn "Helvetica doesn't resolve to Nimbus Sans yet ($(fc-match Helvetica 2>/dev/null)); it will fall back to the default sans."
+fi
 
 # ------------------------------------------------------------------------------
 # Oh My Zsh + Plugins (the shared .zshrc pulled below assumes these exist)
@@ -402,9 +419,11 @@ if [[ -f "${HOME}/.zshrc" ]]; then
     cp "${HOME}/.zshrc" "${HOME}/.zshrc.bak.$(date +%s)"
     log_info "Backed up existing ~/.zshrc before overwriting."
 fi
-if curl -fsSL -o "${HOME}/.zshrc" "${ZSHRC_URL}"; then
+ZSHRC_TMP="$(mktemp)"
+if curl -fsSL -o "${ZSHRC_TMP}" "${ZSHRC_URL}" && [[ -s "${ZSHRC_TMP}" ]] && mv -f "${ZSHRC_TMP}" "${HOME}/.zshrc"; then
     log_success "Downloaded .zshrc to ${HOME}/.zshrc."
 else
+    rm -f "${ZSHRC_TMP}"
     log_warn "Could not download .zshrc from ${ZSHRC_URL} — leaving your existing config as-is."
 fi
 log_info "Restart your shell (or 'source ~/.zshrc') to pick up the new config."
@@ -442,7 +461,6 @@ check_install_status() {
 
 command -v paru >/dev/null 2>&1 && log_success "paru is installed." || log_warn "paru is NOT installed."
 
-check_install_status "waterfox-bin"
 check_install_status "tailscale"
 check_install_status "discord"
 check_install_status "steam"
@@ -451,28 +469,18 @@ for cli_tool in alacritty btop fastfetch git neovim zip unzip; do
     check_install_status "${cli_tool}"
 done
 
-for desktop_app in rhythmbox gnome-calculator gnome-disk-utility gnome-system-monitor kid3-qt; do
-    check_install_status "${desktop_app}"
-done
-
-if [[ -x "${HOME}/.local/bin/librepods.AppImage" ]]; then
-    log_success "LibrePods AppImage is installed."
-else
-    log_warn "LibrePods AppImage could not be verified."
-fi
-
-for fp_app in Nheko Aonsoku "Extension Manager" Tweaks OpenBubbles "Proton VPN" Bottles VSCodium Greenlight LRCGET Geary LibreOffice LocalSend Thunderbird VLC Sober; do
-    if flatpak list | grep -q "${fp_app}"; then
+for fp_app in "Extension Manager" Tweaks OpenBubbles Bottles VSCodium LRCGET LibreOffice LocalSend VLC Sober; do
+    if flatpak list | grep "${fp_app}" >/dev/null; then
         log_success "${fp_app} (Flatpak) is installed."
     else
         log_warn "${fp_app} installation could not be verified."
     fi
 done
 
-if pacman -Qi cider-bin >/dev/null 2>&1; then
+if pacman -Qi cider >/dev/null 2>&1 || pacman -Qi cider-bin >/dev/null 2>&1; then
     log_success "Cider is installed (remember: still needs a purchased license from https://cider.sh to actually run)."
 else
-    log_warn "Cider is NOT installed via the AUR."
+    log_warn "Cider is NOT installed."
 fi
 
 if [[ -d "${HOME}/.oh-my-zsh" ]]; then
@@ -489,8 +497,8 @@ echo "========================================================"
 # ------------------------------------------------------------------------------
 # Ownership Fix
 # ------------------------------------------------------------------------------
-log_info "Fixing ownership of ${HOME} back to ${USER}..."
-sudo chown -R "${USER}:${USER}" "${HOME}"
+log_info "Handing any files not owned by you in ${HOME} back to ${USER}..."
+sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 # ------------------------------------------------------------------------------
 # Reboot Prompt
