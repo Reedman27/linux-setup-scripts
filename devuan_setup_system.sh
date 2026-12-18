@@ -534,7 +534,9 @@ echo "========================================================"
 # machine can keep that machine's owner. Hand anything in $HOME that isn't
 # yours back to you, without touching files that already are.
 log_info "Handing any files not owned by you in ${HOME} back to ${USER}..."
-sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
+# -h: chown the symlink itself, never follow it (a root-owned link in ~ could point at a system file).
+# Rootless container storage (podman/distrobox/VSO) uses subuid-owned files on purpose: leave it alone.
+sudo find "${HOME}" -xdev -path "${HOME}/.local/share/containers" -prune -o ! -user "${USER}" -exec chown -h "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 # ------------------------------------------------------------------------------
 # Reboot Prompt

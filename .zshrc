@@ -17,12 +17,7 @@ HISTSIZE=1000
 SAVEHIST=1000
 # End of lines configured by zsh-newuser-install
 
-# The following lines were added by compinstall
-zstyle :compinstall filename "$HOME/.zshrc"
-
-autoload -Uz compinit
-compinit
-# End of lines added by compinstall
+# compinit is already run by oh-my-zsh.sh above; running it again only slows startup.
 
 export XDG_DATA_DIRS="$XDG_DATA_DIRS:/var/lib/flatpak/exports/share:$HOME/.local/share/flatpak/exports/share"
 
@@ -52,7 +47,8 @@ export GPG_TTY
 # (user, no sudo) or for everyone on the machine (system, needs sudo),
 # similar to the prompt openSUSE Tumbleweed shows.
 flatpak() {
-    if [[ "$1" == "install" ]]; then
+    # Only prompt for an interactive `flatpak install` with no scope flag already given.
+    if [[ "$1" == "install" && -t 0 && " ${*} " != *" --user "* && " ${*} " != *" --system "* && " ${*} " != *" --installation"* ]]; then
         shift
         local scope_choice
         echo "Flatpak install scope:"

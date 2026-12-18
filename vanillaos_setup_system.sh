@@ -497,7 +497,9 @@ echo "========================================================"
 # keyrings, apt itself), so it's easy for something under $HOME to end up
 # root-owned too. Reassign everything back to you before finishing up.
 log_info "Handing any files not owned by you in ${HOME} back to ${USER}..."
-sudo find "${HOME}" -xdev ! -user "${USER}" -exec chown "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
+# -h: chown the symlink itself, never follow it (a root-owned link in ~ could point at a system file).
+# Rootless container storage (podman/distrobox/VSO) uses subuid-owned files on purpose: leave it alone.
+sudo find "${HOME}" -xdev -path "${HOME}/.local/share/containers" -prune -o ! -user "${USER}" -exec chown -h "${USER}:$(id -gn)" {} + 2>/dev/null || log_warn "Could not fix ownership of some files in ${HOME}."
 
 REBOOT_CHOICE=""
 printf '%s' "Reboot now to make sure the shell/session changes fully apply? [y/N]: "
