@@ -465,7 +465,7 @@ case "${BOOTLOADER}" in
             LIVE_PARTUUIDS=$(lsblk -no PARTUUID 2>/dev/null | tr '[:upper:]' '[:lower:]')
             WIN_ENTRY_FOUND=false
             while IFS= read -r win_line; do
-                WIN_GPT_UUID=$(echo "${win_line}" | grep -oP '(?<=GPT,)[0-9a-fA-F-]{36}' | tr '[:upper:]' '[:lower:]')
+                WIN_GPT_UUID=$(echo "${win_line}" | grep -oP '(?<=GPT,)[0-9a-fA-F-]{36}' | tr '[:upper:]' '[:lower:]' || true)
                 [[ -z "${WIN_GPT_UUID}" ]] && continue
                 if echo "${LIVE_PARTUUIDS}" | grep -x "${WIN_GPT_UUID}" >/dev/null; then
                     WIN_PART=$(lsblk -no NAME,PARTUUID | awk -v u="${WIN_GPT_UUID}" 'tolower($2)==u{print $1}')

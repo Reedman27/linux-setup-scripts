@@ -112,13 +112,17 @@ fi
 # ------------------------------------------------------------------------------
 # Tailscale Repository (pkgs.tailscale.com)
 # ------------------------------------------------------------------------------
-if [[ -f /etc/yum.repos.d/tailscale.repo ]]; then
+if [[ -s /etc/yum.repos.d/tailscale.repo ]]; then
     log_info "Tailscale repository already configured."
 else
     log_info "Adding the Tailscale repository..."
     curl -fsSL https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
         | sudo tee /etc/yum.repos.d/tailscale.repo >/dev/null \
-        || log_warn "Could not download Tailscale's repo file; Tailscale will be skipped."
+        || {
+            # tee has already created the file, empty: remove it so a re-run tries again.
+            sudo rm -f /etc/yum.repos.d/tailscale.repo
+            log_warn "Could not download Tailscale's repo file; using Fedora's own tailscale package if there is one (re-run the script to retry)."
+        }
 fi
 
 # ------------------------------------------------------------------------------
