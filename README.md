@@ -81,6 +81,20 @@ got installed at the end, and asks whether to reboot.
 
 ---
 
+## Development & AI Assistance
+
+linux-setup-scripts was developed with assistance from Anthropic's Claude AI
+models, Claude Opus 5.5 and Claude Opus 5.6.
+
+These models assisted with adding distros, debugging, testing in containers and
+documentation. The project is maintained by Reedman27, who directs development
+and makes project decisions.
+
+*linux-setup-scripts is an independent project. It is not affiliated with,
+sponsored by, or endorsed by Anthropic.*
+
+---
+
 ## Contributing
 
 Bug reports, new distro scripts and pull requests are welcome. Keep scripts
